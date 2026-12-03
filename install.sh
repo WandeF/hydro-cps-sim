@@ -3,27 +3,26 @@
 set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PARENT_DIR="$(dirname "$PROJECT_ROOT")"
-ENV_NAME=hydro-cps
+VENV_DIR="$PROJECT_ROOT/.venv"
 JOBS=2
 DRY_RUN=0
-CONDA_BIN="${CONDA_EXE:-conda}"
+UV_BIN="${UV_BIN:-uv}"
 usage() {
   cat <<'EOF'
 Usage: bash install.sh [options]
   --parent DIR    Clone dependencies here (default: project parent directory)
-  --env NAME      Conda environment (default: hydro-cps)
+  --venv DIR      Python 3.10 virtual environment (default: project .venv)
   --jobs N        Parallel compiler jobs (default: 2)
   --dry-run       Show the installation plan without changing files
   -h, --help      Show help
 
-Requires Ubuntu 22.04/24.04 x86_64, Conda, network access and sudo.
-Installs system build dependencies; builds the OpenPLC command-line runtime and
-ns-3; installs DHALSIM-epynet and Python dependencies; updates example path keys.
+Requires Ubuntu 22.04/24.04 x86_64, uv, network access and sudo.
+Installs system build dependencies, builds the OpenPLC command-line runtime
+and ns-3, and installs DHALSIM-epynet and Python dependencies with uv.
 Existing repositories must use a pinned or supported historical revision.
 Source edits are kept; generated OpenPLC build/driver files are refreshed.
-No OpenPLC web service is installed. Existing Conda environments are reused;
-this installer does not automatically remove unrelated packages from them.
-Set CONDA_EXE if conda is not on PATH.
+Existing Python 3.10 virtual environments can be reused.
+Set UV_BIN to the uv executable if it is outside PATH.
 EOF
 }
 fail() { echo "[ERROR] $*" >&2; exit 1; }
@@ -31,7 +30,7 @@ value() { [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || fail "Missing value for $1
 while (($#)); do
   case "$1" in
     --parent) value "$@"; PARENT_DIR="$2"; shift 2 ;;
-    --env) value "$@"; ENV_NAME="$2"; shift 2 ;;
+    --venv) value "$@"; VENV_DIR="$2"; shift 2 ;;
     --jobs) value "$@"; JOBS="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -39,10 +38,8 @@ while (($#)); do
   esac
 done
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || fail '--jobs must be a positive integer'
-[[ "$ENV_NAME" =~ ^[A-Za-z0-9_-]+$ && "$ENV_NAME" != base ]] || fail 'Invalid environment name (base is not allowed)'
-[[ $EUID -ne 0 ]] || fail 'Run as a normal user; privileged steps use sudo'
-[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail 'The bundled EPANET library requires Linux x86_64'
 PARENT_DIR="$(realpath -m "$PARENT_DIR")"
+VENV_DIR="$(realpath -m "$VENV_DIR")"
 EPYNET_URL=https://github.com/afmurillo/DHALSIM-epynet.git
 EPYNET_REV=4cb24f3735f6f79d95b52a7cf71a8fcaaa5ed172
 OPENPLC_URL=https://github.com/WandeF/OpenPLC_v3.git
@@ -52,15 +49,16 @@ NS3_REV=76771a9b5a04d02be0612ff7aac0a212ee20aae9
 EPYNET="$PARENT_DIR/DHALSIM-epynet"
 OPENPLC="$PARENT_DIR/OpenPLC_v3"
 NS3="$PARENT_DIR/ns-3-dev-git"
-printf 'Environment: %s\nDependency directory: %s\n' "$ENV_NAME" "$PARENT_DIR"
+printf 'Python 3.10 environment: %s\nDependency directory: %s\n' "$VENV_DIR" "$PARENT_DIR"
 printf '%s @ %s\n' "$EPYNET_URL" "$EPYNET_REV" "$OPENPLC_URL" "$OPENPLC_REV" "$NS3_URL" "$NS3_REV"
 if ((DRY_RUN)); then
-  echo 'Plan: apt dependencies -> clone/reuse pinned repos -> Conda/Python -> OpenPLC native libraries -> ns-3 -> example paths -> smoke tests'
+  echo 'Plan: apt dependencies -> clone/reuse pinned repos -> uv/Python -> OpenPLC native libraries -> ns-3 -> installation checks'
   exit 0
 fi
+[[ $EUID -ne 0 ]] || fail 'Run as a normal user; privileged steps use sudo'
+[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail 'The bundled EPANET library requires Linux x86_64'
 source /etc/os-release
 [[ "$ID" == ubuntu && ( "$VERSION_ID" == 22.04 || "$VERSION_ID" == 24.04 ) ]] || fail 'Supported systems: Ubuntu 22.04 and 24.04'
-CONDA_BIN="$(command -v "$CONDA_BIN")" || fail 'Install Conda first, or set CONDA_EXE to its executable'
 # Fail before changing the system if an existing repository is incompatible.
 check_repo() {
   local dir="$1" url="$2" rev="$3" legacy="${4:-$3}" origin actual
@@ -76,6 +74,13 @@ check_repo "$EPYNET" "$EPYNET_URL" "$EPYNET_REV"
 # These historical local revisions have identical runtime/build sources.
 check_repo "$OPENPLC" "$OPENPLC_URL" "$OPENPLC_REV" 65901c1a89d4dbd767780d97805eef911f6ca7f5
 check_repo "$NS3" "$NS3_URL" "$NS3_REV" 39a4dcf21f840614db193e3ae916c69885cb6a29
+UV_BIN="$(command -v "$UV_BIN")" || fail 'Install uv first or set UV_BIN to its executable'
+PYTHON_BIN="$VENV_DIR/bin/python"
+if [[ -e "$VENV_DIR" ]]; then
+  [[ -f "$VENV_DIR/pyvenv.cfg" && -x "$PYTHON_BIN" ]] || fail "Expected a virtual environment at $VENV_DIR"
+  "$PYTHON_BIN" -c 'import sys; sys.exit(sys.prefix == sys.base_prefix or sys.version_info[:2] != (3, 10))' \
+    || fail "Use a Python 3.10 virtual environment or select a new directory with --venv"
+fi
 sudo -v
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends git ca-certificates build-essential \
@@ -105,21 +110,15 @@ clone_repo "$NS3" "$NS3_URL" "$NS3_REV"
 # Protect shared compilation products against a concurrent run_all.
 exec 8>"$NS3/.hydro-cps-run.lock"; flock -n 8 || fail 'ns-3 is in use'
 exec 9>"$OPENPLC/.hydro-cps-run.lock"; flock -n 9 || fail 'OpenPLC is in use'
-# Distinguish a missing environment from a broken existing one: never recreate
-# an existing environment merely because its Python cannot start.
-env_exists="$("$CONDA_BIN" env list --json | /usr/bin/python3 -c \
-  'import json, pathlib, sys; print(int(any(pathlib.Path(p).name == sys.argv[1] for p in json.load(sys.stdin)["envs"])))' "$ENV_NAME")"
-if [[ "$env_exists" == 0 ]]; then
-  "$CONDA_BIN" create -y -n "$ENV_NAME" --override-channels -c conda-forge python=3.10 pip
+if [[ ! -e "$VENV_DIR" ]]; then
+  "$UV_BIN" venv --python 3.10 "$VENV_DIR"
 fi
-PYTHON_BIN="$("$CONDA_BIN" run -n "$ENV_NAME" python -c 'import sys; print(sys.executable)')"
-"$PYTHON_BIN" -c 'import sys; assert sys.version_info[:2] == (3, 10), "Python 3.10 is required"'
-"$PYTHON_BIN" -m pip install -r "$PROJECT_ROOT/requirements.txt"
-"$PYTHON_BIN" -m pip install --no-deps -e "$EPYNET"
-"$PYTHON_BIN" -m pip check
-# Native tools use system compilers/CMake, not an activated Conda toolchain.
+"$UV_BIN" pip install --python "$PYTHON_BIN" -r "$PROJECT_ROOT/requirements.txt"
+"$UV_BIN" pip install --python "$PYTHON_BIN" --no-deps -e "$EPYNET"
+"$UV_BIN" pip check --python "$PYTHON_BIN"
+# Build native components with the system toolchain.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-unset PYTHONHOME PYTHONPATH CMAKE_PREFIX_PATH CONDA_BUILD_SYSROOT
+unset PYTHONHOME PYTHONPATH CMAKE_PREFIX_PATH
 (
   cd "$OPENPLC/utils/matiec_src"
   autoreconf -i
@@ -156,28 +155,7 @@ sudo ldconfig
     '--enable-modules=core;network;internet;csma;bridge;tap-bridge;point-to-point'
   ./ns3 build -j "$JOBS"
 )
-# Preserve YAML comments, PLC mappings and experimental settings. Back up each
-# changed file in ignored output/ before replacing only its five top-level paths.
-"$PYTHON_BIN" - "$PROJECT_ROOT" "$PARENT_DIR" <<'PY'
-import datetime, json, re, shutil, sys
-from pathlib import Path
-import yaml
-root, parent = map(Path, sys.argv[1:])
-backup = root / 'output' / 'install-backups' / datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-for path in sorted((root / 'examples' / 'c_town').glob('*.yaml')):
-    original = path.read_text()
-    cfg = yaml.safe_load(original)
-    paths = dict(root_path=parent, openplc_path=parent/'OpenPLC_v3', ns3_path=parent/'ns-3-dev-git',
-                 inp_file=path.parent/Path(cfg['inp_file']).name, output_path=path.parent/'output')
-    updated = original
-    for key, value in paths.items():
-        updated, count = re.subn(r'^' + key + r':[^\n]*$', lambda _: f'{key}: {json.dumps(str(value))}', updated, flags=re.M)
-        if count != 1:
-            raise SystemExit(f'Expected one {key} in {path}')
-    if updated != original:
-        backup.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, backup/path.name)
-        path.write_text(updated)
+"$PYTHON_BIN" - <<'PY'
 from epynet.epanet2 import EPANET2
 model = EPANET2()
 # Upstream ENdeleteproject passes a pointer-to-pointer to a handle API.
@@ -189,4 +167,9 @@ if model._lib.EN_deleteproject(model.ph):
 print('EPANET shared library loaded successfully.')
 PY
 (cd "$PROJECT_ROOT" && "$PYTHON_BIN" -m unittest discover -s tests)
-printf '\nInstallation complete.\nconda activate %s\nbash scripts/run_all.sh --logic-wait 0.3\n' "$ENV_NAME"
+printf '\nInstallation complete. From the project directory:\nsource %q\n' "$VENV_DIR/bin/activate"
+if [[ "$PARENT_DIR" == "$(dirname "$PROJECT_ROOT")" ]]; then
+  echo 'bash scripts/run_all.sh examples/c_town/baseline/config.yaml'
+else
+  printf 'Create a local baseline config with src.run.prepare_config and --dependency-parent %q (see README.md).\n' "$PARENT_DIR"
+fi

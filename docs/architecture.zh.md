@@ -1,5 +1,7 @@
 # Hydro-CPS-Sim V1.0 软件架构
 
+[English](architecture.en.md)
+
 ## 模块与调用关系
 
 ```mermaid

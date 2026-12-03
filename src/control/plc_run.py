@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import select
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -68,23 +68,6 @@ def run_cmd(cmd: list[str], check: bool = True, capture: bool = True, text: bool
     return subprocess.run(cmd, check=check, capture_output=capture, text=text)
 
 
-def pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-
-def read_pid_file(pid_path: Path) -> int | None:
-    try:
-        return int(pid_path.read_text(encoding="utf-8").strip())
-    except Exception:
-        return None
-
-
 def ensure_executable(path: Path) -> None:
     """Make copied/exported OpenPLC runtime binaries executable.
 
@@ -109,11 +92,6 @@ def tail_file(path: Path, n: int = 30) -> str:
     return "\n".join(lines[-n:])
 
 
-def process_args(pid: int) -> str:
-    result = subprocess.run(["ps", "-p", str(pid), "-o", "args="], capture_output=True, text=True)
-    return (result.stdout or "").strip()
-
-
 def netns_pids(namespace: str) -> list[int]:
     result = subprocess.run(["ip", "netns", "pids", namespace], capture_output=True, text=True)
     if result.returncode != 0:
@@ -127,99 +105,73 @@ def netns_pids(namespace: str) -> list[int]:
     return pids
 
 
-def kill_pids(pids: set[int], *, grace: float = 0.8) -> None:
-    live = [pid for pid in pids if pid_alive(pid)]
-    if not live:
-        return
-    for pid in live:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    deadline = time.time() + grace
-    while time.time() < deadline:
-        if not any(pid_alive(pid) for pid in live):
-            return
-        time.sleep(0.05)
-    for pid in live:
-        if pid_alive(pid):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-
-
 def cleanup_old_plc(namespace: str, binary_path: Path, pid_path: Path) -> None:
-    """
-    Stop stale runtime processes for one PLC.
+    """Stop this executable in its configured namespace, even if its PID file is stale."""
+    binary = str(binary_path.resolve())
+    namespace_path = Path("/run/netns") / namespace
+    handles = {}
+    try:
+        for pid in netns_pids(namespace):
+            try:
+                fd = os.pidfd_open(pid)
+            except ProcessLookupError:
+                continue
+            try:
+                proc = Path("/proc") / str(pid)
+                executable = os.readlink(proc / "exe").removesuffix(" (deleted)")
+                if executable == binary and (proc / "ns/net").samefile(namespace_path):
+                    handles[fd] = pid
+            except FileNotFoundError:
+                pass
+            finally:
+                if fd not in handles:
+                    os.close(fd)
+        if handles:
+            print(f"[CLEAN] {binary_path.name} in {namespace}: kill stale pid(s) {sorted(handles.values())}")
+            pending = set(handles)
+            poller = select.poll()
+            for fd in handles:
+                poller.register(fd, select.POLLIN)
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                except ProcessLookupError:
+                    pending.discard(fd)
+            deadline = time.monotonic() + 0.8
+            while pending and time.monotonic() < deadline:
+                for fd, _ in poller.poll(max(1, int((deadline - time.monotonic()) * 1000))):
+                    pending.discard(fd)
+                    poller.unregister(fd)
+            for fd in pending:
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    finally:
+        for fd in handles:
+            os.close(fd)
+    pid_path.unlink(missing_ok=True)
 
-    The OpenPLC executable name is plc1/plc2/... after compilation. We combine
-    the saved pidfile and `ip netns pids` so this also handles processes left
-    behind by previous runs where the pidfile was stale or overwritten.
-    """
-    binary_name = binary_path.name
-    binary_abs = str(binary_path)
-    candidates: set[int] = set()
 
-    old_pid = read_pid_file(pid_path)
-    if old_pid is not None:
-        candidates.add(old_pid)
-
-    for pid in netns_pids(namespace):
-        args = process_args(pid)
-        # Match only this PLC runtime, not arbitrary helper processes in netns.
-        tokens = args.split()
-        if binary_abs in args or any(Path(t).name == binary_name for t in tokens):
-            candidates.add(pid)
-
-    candidates = {pid for pid in candidates if pid_alive(pid)}
-    if candidates:
-        print(f"[CLEAN] {binary_name} in {namespace}: kill stale pid(s) {sorted(candidates)}")
-        kill_pids(candidates)
-    if pid_path.exists():
-        try:
-            pid_path.unlink()
-        except OSError:
-            pass
+def wait_for_listener(namespace: str, host: str, port: int, timeout: float, interval: float) -> bool:
+    # A readiness check must not create a new PLC client or consume a connection.
+    endpoint = f"sport = :{port} and ( src {host} or src 0.0.0.0 )"
+    command = ["ip", "netns", "exec", namespace, "ss", "-4Hltn", endpoint]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = run_cmd(command, check=False)
+        if result.returncode == 0 and result.stdout.strip():
+            return True
+        time.sleep(interval)
+    return False
 
 
 def wait_for_interactive_server(namespace: str, host: str = "127.0.0.1", port: int = 43628,
                                 timeout: float = 10.0, interval: float = 0.3) -> bool:
-    py = (
-        "import socket,sys\n"
-        "s=socket.socket(socket.AF_INET,socket.SOCK_STREAM)\n"
-        "s.settimeout(1.0)\n"
-        f"rc=s.connect_ex(({host!r}, {port}))\n"
-        "s.close()\n"
-        "sys.exit(0 if rc==0 else 1)\n"
-    )
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        result = subprocess.run(["ip", "netns", "exec", namespace, "python3", "-c", py],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if result.returncode == 0:
-            return True
-        time.sleep(interval)
-    return False
+    return wait_for_listener(namespace, host, port, timeout, interval)
 
 
 def wait_for_modbus(namespace: str, port: int, timeout: float = 6.0, interval: float = 0.25) -> bool:
-    py = (
-        "import socket,sys\n"
-        "s=socket.socket(socket.AF_INET,socket.SOCK_STREAM)\n"
-        "s.settimeout(1.0)\n"
-        f"rc=s.connect_ex(('127.0.0.1', {port}))\n"
-        "s.close()\n"
-        "sys.exit(0 if rc==0 else 1)\n"
-    )
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        result = subprocess.run(["ip", "netns", "exec", namespace, "python3", "-c", py],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if result.returncode == 0:
-            return True
-        time.sleep(interval)
-    return False
+    return wait_for_listener(namespace, "127.0.0.1", port, timeout, interval)
 
 
 def send_openplc_command(namespace: str, command: str, timeout: float = 3.0) -> str:
@@ -232,7 +184,7 @@ def send_openplc_command(namespace: str, command: str, timeout: float = 3.0) -> 
         "s.connect(('127.0.0.1', 43628))\n"
         "s.sendall((cmd.strip() + '\\n').encode('utf-8'))\n"
         "try:\n"
-        "    data = s.recv(4096)\n"
+        "    data = s.makefile('rb').readline(4096)\n"
         "    print(data.decode('utf-8', errors='ignore'), end='')\n"
         "except socket.timeout:\n"
         "    pass\n"
@@ -346,7 +298,9 @@ def main() -> int:
         print(f"[OK] {plc_name} interactive server is up in {namespace}")
         try:
             resp = send_openplc_command(namespace, f"start_modbus({args.modbus_port})")
-            print(f"[RESP] {plc_name}: {resp if resp else '[no response]'}")
+            if resp != "OK":
+                raise RuntimeError(f"unexpected response: {resp or '[no response]'}")
+            print(f"[RESP] {plc_name}: {resp}")
         except Exception as e:
             print(f"[ERROR] {plc_name} start_modbus failed: {e}")
             failed += 1

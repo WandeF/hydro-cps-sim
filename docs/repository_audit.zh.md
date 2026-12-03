@@ -1,5 +1,7 @@
 # Hydro-CPS-Sim V1.0 仓库检查
 
+[English](repository_audit.en.md)
+
 ## 工程组成
 
 | 目录或文件 | 职责 |
@@ -13,12 +15,11 @@
 | `src/physics/`、`src/runtime/`、`src/sync/` | 水力适配、闭环协调和进程同步 |
 | `src/attack/` | 已有攻击场景的执行与调度 |
 | `src/io/` | CSV/JSON 记录和结果导出 |
-| `src/test/` | 人工 PLC 诊断脚本 |
 | `tests/` | 自动化回归测试 |
 
 ## 配置与数据管理
 
-原始 C-Town YAML、INP 和 `baseline/csv/` 历史数据保留。通过 `prepare_config` 创建独立运行副本，保留已有结果。`install.sh` 的路径更新与备份行为见[安装说明](installation.md)。
+基线配置保存在 `examples/c_town/baseline/config.yaml`，模型位于上一级目录，历史 CSV 位于 `baseline/csv/`。论文场景按类别编制[实验索引](experiments.zh.md)。五个路径字段使用相对于 YAML 的路径。可通过 `prepare_config` 创建独立运行副本并保留已有结果。依赖安装见[安装说明](installation.zh.md)。
 
 `output/`、案例输出目录、`local-configs/`、本地软著材料及 `hydro.zip` 已忽略。实验样本 CSV 继续纳入版本管理。运行 CSV 的表头扩展和追加写入使用进程间文件锁，生成的锁文件保存在对应运行目录。
 

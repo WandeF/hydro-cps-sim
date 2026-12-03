@@ -2,20 +2,26 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+  if [[ -n "${VIRTUAL_ENV:-}" && -x "$VIRTUAL_ENV/bin/python" ]]; then
+    PYTHON_BIN="$VIRTUAL_ENV/bin/python"
+  elif [[ -x "$PROJECT_ROOT/.venv/bin/python" ]]; then
+    PYTHON_BIN="$PROJECT_ROOT/.venv/bin/python"
+  fi
+fi
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-CONFIG="$PROJECT_ROOT/examples/c_town/config.yaml"
+CONFIG="$PROJECT_ROOT/examples/c_town/baseline/config.yaml"
 ITERATIONS=""
 LOGIC_WAIT="0.3"
 POLL_INTERVAL="0.005"
 SCADA_MODBUS_WORKERS="8"
 LOG_LEVEL=""
-ORIGINAL_ARGS=("$@")
 
 usage() {
   cat <<'EOF'
 Usage: bash scripts/run_all.sh [config.yaml] [options]
 
-  --config PATH            Config file (default: examples/c_town/config.yaml)
+  --config PATH            Config file (default: examples/c_town/baseline/config.yaml)
   --iterations N           Override the configured simulation length
   --logic-wait SECONDS     Wait after SCADA downlink before reading PLC outputs (default: 0.3)
   --poll-interval SECONDS  File-marker polling interval (default: 0.005)
@@ -52,10 +58,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-cd "$PROJECT_ROOT"
 [[ -f "$CONFIG" ]] || fail "Config file not found: $CONFIG"
-PYTHON_BIN="$(command -v "$PYTHON_BIN")" || fail "Python executable not found"
 CONFIG="$(realpath "$CONFIG")"
+PYTHON_BIN="$(command -v "$PYTHON_BIN")" || fail "Python executable not found"
+# Keep the virtualenv's interpreter path; dereferencing its symlink loses the environment.
+[[ "$PYTHON_BIN" = /* ]] || PYTHON_BIN="$PWD/$PYTHON_BIN"
+export PYTHON_BIN
+cd "$PROJECT_ROOT"
 # Capture first: eval alone hides a failed configuration reader's exit code.
 config_values="$("$PYTHON_BIN" -m src.run.config_info --config "$CONFIG")"
 eval "$config_values"
@@ -98,7 +107,9 @@ if [[ "$LOG_LEVEL" == concise && "${HYDRO_PROGRESS_CHILD:-0}" != 1 ]]; then
   sudo -v || fail "sudo authentication failed"
   exec "$PYTHON_BIN" -m src.run.progress --log-dir "$OUTPUT_DIR/logs" \
     --label "$(basename "$CONFIG")" --iterations "$ITERATIONS" \
-    -- bash "$PROJECT_ROOT/scripts/run_all.sh" "${ORIGINAL_ARGS[@]}"
+    -- bash "$PROJECT_ROOT/scripts/run_all.sh" --config "$CONFIG" --iterations "$ITERATIONS" \
+    --logic-wait "$LOGIC_WAIT" --poll-interval "$POLL_INTERVAL" \
+    --scada-modbus-workers "$SCADA_MODBUS_WORKERS" --log-level concise
 fi
 # Both dependencies contain shared build products. Hold locks for the whole run.
 exec 8>"$NS3_PATH/.hydro-cps-run.lock"
@@ -154,6 +165,7 @@ ensure_sudo() {
 stop_attacks() {
   # A fresh installation has no previous runtime or attack processes to stop.
   [[ -d "$OUTPUT_DIR/runtime" ]] || return 0
+  [[ -f "$PROJECT_ROOT/src/attack/launch.py" ]] || return 0
   sudo -n "$PYTHON_BIN" -m src.attack.launch --config "$CONFIG" --action stop \
     --runtime-dir "$OUTPUT_DIR/runtime" --python "$PYTHON_BIN"
 }

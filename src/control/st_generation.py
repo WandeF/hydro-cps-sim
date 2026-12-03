@@ -15,24 +15,9 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from src.core.config import MD_RE, QX_RE, load_yaml
+from src.core.config import MD_RE, QX_RE, load_yaml, resolve_output_dir
 
 PLC_RE = re.compile(r"^PLC(\d+)$", re.IGNORECASE)
-
-
-def _resolve_output_dir(config_path: Path, cfg: dict[str, Any]) -> Path:
-    raw = cfg.get("output_path")
-    if not isinstance(raw, str) or not raw.strip():
-        raise ValueError("config.yaml missing valid top-level output_path")
-    p = Path(raw).expanduser()
-    if p.is_absolute():
-        if p.exists():
-            return p.resolve()
-        local_output = (config_path.parent / "output").resolve()
-        if local_output.exists():
-            return local_output
-        return p.resolve()
-    return (config_path.parent / p).resolve()
 
 
 def _plc_sort_key(item: dict[str, Any]) -> tuple[int, str]:
@@ -359,7 +344,7 @@ def validate_st_file(path: Path, plc_cfg: dict[str, Any]) -> list[str]:
 
 def generate_and_validate(config_path: Path) -> dict[str, Any]:
     cfg = load_yaml(config_path)
-    output_dir = _resolve_output_dir(config_path, cfg)
+    output_dir = resolve_output_dir(config_path, cfg)
     st_dir = output_dir / "st"
     st_dir.mkdir(parents=True, exist_ok=True)
 

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 
-from src.core.config import load_yaml
+from src.core.config import load_yaml, resolve_inp_path
 
 ROOT = Path(__file__).resolve().parents[2]
 PATH_KEYS = {"root_path", "inp_file", "output_path", "openplc_path", "ns3_path"}
@@ -21,9 +22,8 @@ def prepare_config(source: Path, destination: Path, dependency_parent: Path,
     if destination.exists() or destination == source:
         raise ValueError(f"Refusing to overwrite config: {destination}")
     cfg = load_yaml(source)
-    # C-Town models ship next to the original config; never guess an external model.
     inp = (inp_file.expanduser().resolve() if inp_file is not None
-           else source.parent / Path(str(cfg['inp_file'])).name)
+           else resolve_inp_path(source, cfg['inp_file']))
     for label, path in (("INP model", inp),
                         ("OpenPLC compiler", parent/'OpenPLC_v3/webserver/scripts/compile_program.sh'),
                         ("ns-3 launcher", parent/'ns-3-dev-git/ns3')):
@@ -37,8 +37,9 @@ def prepare_config(source: Path, destination: Path, dependency_parent: Path,
                  openplc_path=parent/'OpenPLC_v3', ns3_path=parent/'ns-3-dev-git')
     updated = source.read_text(encoding='utf-8')
     for key, value in paths.items():
+        relative = os.path.relpath(value, destination.parent)
         updated, count = re.subn(r'^' + key + r':[^\n]*$',
-                                lambda _: f'{key}: {json.dumps(str(value), ensure_ascii=False)}',
+                                lambda _: f'{key}: {json.dumps(relative, ensure_ascii=False)}',
                                 updated, flags=re.M)
         if count != 1:
             raise ValueError(f"Expected exactly one top-level {key}: {source}")
@@ -48,8 +49,6 @@ def prepare_config(source: Path, destination: Path, dependency_parent: Path,
     if {k: v for k, v in cfg.items() if k not in PATH_KEYS} != {k: v for k, v in parsed.items() if k not in PATH_KEYS}:
         raise ValueError('Non-path configuration changed')
     destination.parent.mkdir(parents=True, exist_ok=True)
-    # Existing runtime resolvers sometimes fall back to config.parent/output.
-    # Creating the explicit directory prevents that fallback for this copy.
     output.mkdir(parents=True, exist_ok=True)
     with destination.open('x', encoding='utf-8') as stream:
         stream.write(updated)
@@ -63,7 +62,7 @@ def main() -> int:
     parser.add_argument('--destination', type=Path, required=True)
     parser.add_argument('--dependency-parent', type=Path, default=ROOT.parent)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--inp-file', type=Path, help='Explicit model path; default: original config sibling model')
+    parser.add_argument('--inp-file', type=Path, help='Override the INP model referenced by the source config')
     args = parser.parse_args()
     try:
         result = prepare_config(args.config, args.destination, args.dependency_parent, args.output, args.inp_file)

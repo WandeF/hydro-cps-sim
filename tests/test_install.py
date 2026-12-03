@@ -18,14 +18,17 @@ class InstallPreflightTests(unittest.TestCase):
     def test_dry_run_handles_spaces_without_creating_directories(self):
         with tempfile.TemporaryDirectory() as tmp:
             parent = Path(tmp) / 'dependencies with spaces'
-            result = self.invoke('--parent', str(parent), '--dry-run')
+            venv = Path(tmp) / 'python with spaces'
+            result = self.invoke('--parent', str(parent), '--venv', str(venv), '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(str(parent), result.stdout)
+            self.assertIn(str(venv), result.stdout)
             self.assertFalse(parent.exists())
+            self.assertFalse(venv.exists())
 
     def test_invalid_arguments_fail_before_installation(self):
-        for args in [('--jobs', '0'), ('--jobs', '-2'), ('--env', 'base'),
-                     ('--env', '../bad'), ('--parent',), ('--unknown',)]:
+        for args in [('--jobs', '0'), ('--jobs', '-2'), ('--venv',), ('--venv', '--dry-run'),
+                     ('--parent',), ('--unknown',)]:
             with self.subTest(args=args):
                 result = self.invoke(*args)
                 self.assertNotEqual(result.returncode, 0)
@@ -37,7 +40,7 @@ class InstallPreflightTests(unittest.TestCase):
             repo.mkdir()
             sentinel = repo / 'keep.txt'
             sentinel.write_text('keep')
-            env = dict(os.environ, CONDA_EXE='/usr/bin/true')
+            env = dict(os.environ, UV_BIN='/usr/bin/true')
             result = self.invoke('--parent', tmp, env=env)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('not a Git checkout', result.stderr)
@@ -50,7 +53,7 @@ class InstallPreflightTests(unittest.TestCase):
             subprocess.run(['git', 'init', '-q', str(repo)], check=True)
             subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin',
                             'https://example.invalid/unrelated.git'], check=True)
-            env = dict(os.environ, CONDA_EXE='/usr/bin/true')
+            env = dict(os.environ, UV_BIN='/usr/bin/true')
             result = self.invoke('--parent', tmp, env=env)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('Unexpected repository origin', result.stderr)

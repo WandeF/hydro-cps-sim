@@ -19,16 +19,16 @@ from typing import TextIO
 
 
 STAGES = (
-    ('Authenticate sudo', '检查运行权限'),
-    ('Clean previous runtime and configured network', '准备运行目录与网络'),
-    ('Generate PLC programs', '生成 PLC 程序'),
-    ('Generate namespace setup', '生成网络初始化脚本'),
-    ('Generate ns-3 topology', '生成 ns-3 拓扑'),
-    ('Compile PLC programs', '编译 PLC 程序'),
-    ('Compile ns-3 topology', '编译 ns-3 拓扑'),
-    ('Create network namespaces', '创建网络环境'),
-    ('Launch OpenPLC', '启动 OpenPLC'),
-    ('Start ns-3 network', '启动 ns-3 网络'),
+    ('Authenticate sudo', 'Checking sudo privileges'),
+    ('Clean previous runtime and configured network', 'Cleaning up the previous run'),
+    ('Generate PLC programs', 'Generating PLC programs'),
+    ('Generate namespace setup', 'Generating the network setup script'),
+    ('Generate ns-3 topology', 'Generating the ns-3 topology'),
+    ('Compile PLC programs', 'Compiling PLC programs'),
+    ('Compile ns-3 topology', 'Compiling the ns-3 topology'),
+    ('Create network namespaces', 'Creating network namespaces'),
+    ('Launch OpenPLC', 'Starting OpenPLC'),
+    ('Start ns-3 network', 'Starting the ns-3 network'),
 )
 CYCLE_DONE = re.compile(r'^\[CYCLE (\d+)\] timing ')
 
@@ -53,7 +53,7 @@ class ProgressDisplay:
         self.initialized = 0
         self.completed = 0
         self.exported = 0
-        self.status = '准备开始'
+        self.status = 'Starting'
         self.phase = 'initialization'
         self.started = time.monotonic()
         self.drawn = False
@@ -70,22 +70,22 @@ class ProgressDisplay:
             if stage == 'Run closed loop':
                 self.initialized = len(STAGES)
                 self.phase = 'simulation'
-                self.status = '初始化水力状态与 PLC 数据'
+                self.status = 'Initializing hydraulic state and PLC data'
             elif stage == 'Export results':
                 self.phase = 'export'
-                self.status = '导出结果'
+                self.status = 'Exporting results'
             return True
         match = CYCLE_DONE.match(line)
         if match:
             self.completed = min(self.cycles, max(self.completed, int(match[1])))
-            self.status = '运行仿真'
+            self.status = 'Running simulation'
             return True
         if line.startswith('[INIT]') and '.ready released' in line:
-            self.status = '运行仿真'
+            self.status = 'Running simulation'
             return True
         if line.startswith('[DONE] Results:'):
             self.exported = 1
-            self.status = '清理运行进程'
+            self.status = 'Cleaning up'
             return True
         return False
 
@@ -94,11 +94,11 @@ class ProgressDisplay:
         # Fixed-width bars keep the terminal readable at ordinary window sizes.
         lines = [
             'Hydro-CPS-Sim V' + (Path(__file__).resolve().parents[2] / 'VERSION').read_text().strip(),
-            f'配置: {self.label}',
-            f'初始化 {bar(self.initialized, len(STAGES))}',
-            f'仿真   {bar(self.completed, self.cycles)}',
-            f'导出   {bar(self.exported, 1)}',
-            f'状态: {self.status} | 已用时 {elapsed:.1f}s',
+            f'Config: {self.label}',
+            f'Initialization {bar(self.initialized, len(STAGES))}',
+            f'Simulation     {bar(self.completed, self.cycles)}',
+            f'Export         {bar(self.exported, 1)}',
+            f'Status: {self.status} | Elapsed {elapsed:.1f}s',
         ]
         if self.tty:
             if self.drawn:
@@ -134,7 +134,7 @@ def run(command: list[str], log_dir: Path, label: str, iterations: int) -> int:
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='run_all-', suffix='.log',
                                      dir=log_dir, delete=False) as log:
         log_path = Path(log.name).resolve()
-        print(f'详细日志: {log_path}', flush=True)
+        print(f'Full log: {log_path}', flush=True)
         env = dict(os.environ, HYDRO_PROGRESS_CHILD='1', PYTHONUNBUFFERED='1')
         try:
             child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -142,13 +142,13 @@ def run(command: list[str], log_dir: Path, label: str, iterations: int) -> int:
                                      preexec_fn=os.setpgrp)
         except OSError as exc:
             log.write(str(exc) + '\n')
-            print(f'[ERROR] 无法启动运行程序: {exc}', file=sys.stderr)
+            print(f'[ERROR] Could not start the runner: {exc}', file=sys.stderr)
             return 1
 
         def forward(signum: int, _frame: object) -> None:
             nonlocal interrupted
             interrupted = signum
-            display.status = '正在停止并清理'
+            display.status = 'Stopping and cleaning up'
             if child.poll() is None:
                 try:
                     os.killpg(child.pid, signum)
@@ -189,13 +189,13 @@ def run(command: list[str], log_dir: Path, label: str, iterations: int) -> int:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
         rc = 128 + interrupted if interrupted else (128 - rc if rc < 0 else rc)
-        display.status = '已完成' if rc == 0 else ('已中止' if interrupted else f'运行失败（退出码 {rc}）')
+        display.status = 'Completed' if rc == 0 else ('Interrupted' if interrupted else f'Failed (exit code {rc})')
         display.render(final=True)
         if rc:
-            print('\n运行日志末尾:', file=sys.stderr)
+            print('\nLast lines of the run log:', file=sys.stderr)
             for line in tail:
                 print(safe_text(line), file=sys.stderr)
-        print(f'详细日志: {log_path}', flush=True)
+        print(f'Full log: {log_path}', flush=True)
         return rc
 
 

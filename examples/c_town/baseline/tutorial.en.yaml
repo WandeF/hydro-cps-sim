@@ -1,0 +1,884 @@
+# C-Town tutorial | Baseline hydraulic and PLC configuration
+# Run one control cycle from the repository root.
+#   bash scripts/run_all.sh examples/c_town/baseline/tutorial.en.yaml --iterations 2
+# Read the first item of each list for the definition and range of each field.
+# The same definitions apply to later items. Names referring to other lists are case-sensitive.
+
+# Directory containing the external source checkouts. The five path strings below resolve from
+# this YAML's directory. Absolute paths are accepted.
+root_path: "../../../.."
+# Path to a readable EPANET .inp file. Its IDs and units must match the declarations below.
+inp_file: "../ctown_map.inp"
+# Dedicated writable directory for this example. Re-running the same file replaces generated
+# artifacts there. Use prepare_config to give a new run its own output.
+output_path: "../../../output/tutorial-en"
+# Path to the built OpenPLC source tree containing webserver/scripts/compile_program.sh.
+openplc_path: "../../../../OpenPLC_v3"
+# Path to the configured ns-3 source tree containing the executable ns3 launcher.
+ns3_path: "../../../../ns-3-dev-git"
+# Positive integer, with no project-defined maximum. Using DHALSIM initialization, 1 produces
+# just initialization snapshots, 2 runs one control cycle, and 100 runs 99 cycles.
+iterations: 100
+# concise displays English progress. debug prints full logs. info, warning and error also
+# select the detailed output path in the current runner. --log-level overrides this field.
+log_level: concise
+# Historical numeric field. The current hydraulic runner does not apply noise from this value
+# or enforce a range. The baseline records 0.0.
+noise_scale: 0.0
+
+# EPANET solver options for the coupled simulation.
+physics:
+  # strip removes INP [CONTROLS] and [RULES] from the working model so the PLCs control it.
+  # keep also allows the INP rules to run.
+  inp_controls: strip
+  # next-run advances to the next hydraulic time and then solves. run-next solves at the
+  # current time before advancing.
+  step_order: next-run
+  # EPANET ENinitH flag. 0 uses default flows without saving hydraulic results to its file, 1
+  # enables saving, 10 reinitializes flows, and 11 combines saving and reinitialization.
+  # Project CSV export is independent.
+  init_flag: 0
+  # Optional boolean also_set_setting defaults to false. If true, the solver writes each
+  # open/closed actuator command (1/0) to both the link setting and the link status.
+
+# Initial pump and valve states for the simulation. List each controlled INP link once.
+actuators:
+# Use open or closed. These two spellings are shared by the PLC generator and hydraulic
+# runtime.
+- initial_state: closed
+  # Case-sensitive link ID from the INP. C-Town uses PU1–PU11 and V2 as controlled outputs.
+  name: PU1
+- initial_state: open
+  name: PU2
+- initial_state: closed
+  name: PU3
+- initial_state: closed
+  name: PU4
+- initial_state: closed
+  name: PU5
+- initial_state: closed
+  name: PU6
+- initial_state: closed
+  name: PU7
+- initial_state: closed
+  name: PU8
+- initial_state: closed
+  name: PU9
+- initial_state: closed
+  name: PU10
+- initial_state: closed
+  name: PU11
+- initial_state: closed
+  name: V2
+
+# Tank levels in the initial snapshot sent to the controllers. EPANET takes its own starting
+# levels from [TANKS] in the INP. Keep both consistent when changing levels.
+initial_tank_values:
+  # Each key is an INP tank ID. Use a number or numeric string in metres above the tank bottom.
+  # The inline intervals are this model's physical limits, inclusive.
+  T1: '3'  # [0, 6.5] m
+  T2: '.5'  # [0, 5.9] m
+  T3: '3'  # [0, 6.75] m
+  T4: '2.5'  # [0, 4.7] m
+  T5: '1.0'  # [0, 4.5] m
+  T6: '5.2'  # [0, 5.5] m
+  T7: '2.5'  # [0, 5] m
+
+# Controller definitions. C-Town has eight. Each PLC needs a matching network endpoint, and
+# each sensor has one owner. Empty lists are valid for a monitoring-only PLC.
+plcs:
+# Unique PLC identifier. Use PLC followed by a number, matching the endpoint name exactly (PLC1
+# through PLC8 here).
+- name: PLC1
+  # List of physical tags owned by this PLC. Here a link ID plus F reads flow in L/s, a
+  # junction ID reads pressure head in metres, and a tank ID reads water depth in metres.
+  sensors:
+  - PU1F
+  - J285
+  - J273
+  - PU2F
+  - J280
+  - J269
+  - PU3F
+  - J276
+  - J274
+  # List of INP actuator IDs assigned to this PLC. Use [] for a PLC with no outputs. PU3 and
+  # PU9 are standby outputs without automatic rules in C-Town.
+  actuators:
+  - PU1
+  - PU2
+  - PU3
+  # Ordered list of rules, or []. The generated PLC evaluates rules in order each scan. If
+  # several match the same actuator, the last assignment takes effect.
+  controls:
+  # State to write when the rule matches. Use open or closed. The generator also accepts
+  # opened/true/on/1 and close/false/off/0, respectively.
+  - action: open
+    # One ID from this PLC's actuators list.
+    actuator: PU1
+    # Sensor tag declared in one PLC's sensors list. SCADA forwards remote measurements. Keep
+    # the spelling dependant in YAML.
+    dependant: T1
+    # below uses strict <, above uses strict >. The rule does not fire at equality.
+    type: below
+    # Finite numeric threshold in the sensor's unit. For the tank rules below, choose a depth
+    # within that tank's model limits. Separate the opening and closing thresholds to create
+    # hysteresis.
+    value: 4.0
+  - action: closed
+    actuator: PU1
+    dependant: T1
+    type: above
+    value: 6.3
+  - action: open
+    actuator: PU2
+    dependant: T1
+    type: below
+    value: 1.0
+  - action: closed
+    actuator: PU2
+    dependant: T1
+    type: above
+    value: 4.5
+- name: PLC2
+  sensors:
+  - T1
+  actuators: []
+  controls: []
+- name: PLC3
+  sensors:
+  - T2
+  - T3
+  - PU4F
+  - J299
+  - J292
+  - PU5F
+  - J300
+  - J256
+  - V2F
+  - J14
+  - J422
+  actuators:
+  - PU4
+  - PU5
+  - V2
+  controls:
+  - action: open
+    actuator: V2
+    dependant: T2
+    type: below
+    value: 0.5
+  - action: closed
+    actuator: V2
+    dependant: T2
+    type: above
+    value: 5.5
+  - action: open
+    actuator: PU4
+    dependant: T3
+    type: below
+    value: 3.0
+  - action: closed
+    actuator: PU4
+    dependant: T3
+    type: above
+    value: 5.3
+  - action: open
+    actuator: PU5
+    dependant: T3
+    type: below
+    value: 1.0
+  - action: closed
+    actuator: PU5
+    dependant: T3
+    type: above
+    value: 3.5
+- name: PLC4
+  sensors:
+  - T6
+  - PU8F
+  - J301
+  - J304
+  - PU9F
+  - J302
+  - J306
+  - PU10F
+  - J307
+  - J317
+  - PU11F
+  - J309
+  - J323
+  actuators:
+  - PU8
+  - PU9
+  - PU10
+  - PU11
+  controls:
+  - action: open
+    actuator: PU8
+    dependant: T5
+    type: below
+    value: 1.5
+  - action: closed
+    actuator: PU8
+    dependant: T5
+    type: above
+    value: 4.0
+  - action: open
+    actuator: PU10
+    dependant: T7
+    type: below
+    value: 1.5
+  - action: closed
+    actuator: PU10
+    dependant: T7
+    type: above
+    value: 4.8
+  - action: open
+    actuator: PU11
+    dependant: T7
+    type: below
+    value: 0.5
+  - action: closed
+    actuator: PU11
+    dependant: T7
+    type: above
+    value: 3.0
+- name: PLC5
+  sensors:
+  - PU6F
+  - J289
+  - J415
+  - PU7F
+  - J290
+  - J291
+  actuators:
+  - PU6
+  - PU7
+  controls:
+  - action: open
+    actuator: PU6
+    dependant: T4
+    type: below
+    value: 2.0
+  - action: closed
+    actuator: PU6
+    dependant: T4
+    type: above
+    value: 3.5
+  - action: open
+    actuator: PU7
+    dependant: T4
+    type: below
+    value: 3.0
+  - action: closed
+    actuator: PU7
+    dependant: T4
+    type: above
+    value: 4.5
+- name: PLC6
+  sensors:
+  - T5
+  - V45F
+  - J253
+  - J130
+  - V47F
+  - J129
+  - J169
+  actuators: []
+  controls: []
+- name: PLC7
+  sensors:
+  - T4
+  - v1F
+  - J35
+  - J88
+  actuators: []
+  controls: []
+- name: PLC8
+  sensors:
+  - T7
+  actuators: []
+  controls: []
+
+# Supervisory station description. Its network endpoint is declared under
+# network.nodes.endpoints.
+scada:
+  # Station label. The baseline uses scada. The endpoint with role scada supplies the runtime
+  # namespace.
+  name: scada
+
+# Historical timestamp in YYYY-MM-DD HH:MM:SS[.fraction] format. Simulated hydraulic time
+# starts at zero independently of this timestamp.
+start_time: 2026-03-11 23:42:14.847182
+
+# List of EPANET time-parameter pairs. Preserve each label and its two-element list.
+time:
+# [EN_DURATION, seconds]. A nonnegative integer documents the nominal duration. The solver sets
+# its own horizon to (configured iterations + 2) × hydraulic_timestep for positive iterations.
+# Set iterations in this file when extending a run beyond the configured horizon.
+- duration:
+  - EN_DURATION
+  - 86400
+# [EN_HYDSTEP, seconds]. Supply a positive whole number of seconds per nominal hydraulic step.
+# EPANET can shorten a step at a hydraulic event.
+- hydraulic_timestep:
+  - EN_HYDSTEP
+  - 300
+
+# Descriptive topology label. complex is the existing C-Town value. The generator builds the
+# topology from network below.
+network_topology_type: complex
+
+# ns-3 devices and the Linux interfaces connecting them to the simulated controllers.
+network:
+  # Backend label. This runner builds ns-3. Editing this label alone does not select another
+  # backend.
+  backend: ns3
+  # Free-text topology label used for documentation.
+  topology_name: star_topo
+  # Use realtime for live TAP traffic. Only the exact value realtime selects the ns-3 real-time
+  # scheduler. Other values leave the ns-3 default in effect.
+  scheduler: realtime
+  # global populates ns-3 IPv4 routing tables. Other values omit that generation step. The
+  # C-Town subnets use global.
+  routing: global
+  # YAML boolean true or false. true enables packet capture on simulated links. The launcher
+  # runs ns-3 from ns3_path.
+  pcap: true
+  # Descriptive boolean, true or false. The current generator has no ASCII-trace writer for
+  # this switch.
+  ascii_trace: false
+
+  # Declare all referenced nodes. Use distinct names across the three lists that also stay
+  # distinct after punctuation is converted to underscores in C++ identifiers.
+  nodes:
+    # List of nodes on which ns-3 installs an IPv4 router stack.
+    routers:
+      # Unique node ID reused in backbone links and LANs. Short ASCII letters, digits and
+      # underscores work well.
+      - name: r0
+        # Descriptive role label. This model uses core_router for the hub and edge_router for
+        # branch routers. List membership selects the generated device.
+        role: core_router
+      - name: r_scada
+        role: edge_router
+      - name: r1
+        role: edge_router
+      - name: r2
+        role: edge_router
+      - name: r3
+        role: edge_router
+      - name: r4
+        role: edge_router
+      - name: r5
+        role: edge_router
+      - name: r6
+        role: edge_router
+      - name: r7
+        role: edge_router
+      - name: r8
+        role: edge_router
+
+    # List of bridge nodes. Each simulated LAN names one switch.
+    switches:
+      # Unique node ID referenced by LAN members.
+      - name: s_scada
+        # Descriptive role label. C-Town uses bridge_switch.
+        role: bridge_switch
+      - name: s1
+        role: bridge_switch
+      - name: s2
+        role: bridge_switch
+      - name: s3
+        role: bridge_switch
+      - name: s4
+        role: bridge_switch
+      - name: s5
+        role: bridge_switch
+      - name: s6
+        role: bridge_switch
+      - name: s7
+        role: bridge_switch
+      - name: s8
+        role: bridge_switch
+
+    # One entry per Linux endpoint. Configure the PLCs and one SCADA station.
+    endpoints:
+      # Unique endpoint ID. A PLC uses its exact plcs[].name. Keep the derived Linux bridge
+      # name br- plus the lower-case ID within 15 bytes.
+      - name: PLC1
+        # Use plc for a controller or scada for the supervisory station. The runtime uses these
+        # exact lower-case roles.
+        role: plc
+        # Unique Linux network namespace for this endpoint. Use a simple name without spaces,
+        # such as ns-plc1.
+        namespace: ns-plc1
+        # Unique Linux TAP device name (at most 15 bytes). Optional endpoint tap_mode accepts
+        # use_bridge (default) or use_local. The baseline bridge setup uses the default.
+        tap: tap-plc1
+      - name: PLC2
+        role: plc
+        namespace: ns-plc2
+        tap: tap-plc2
+      - name: PLC3
+        role: plc
+        namespace: ns-plc3
+        tap: tap-plc3
+      - name: PLC4
+        role: plc
+        namespace: ns-plc4
+        tap: tap-plc4
+      - name: PLC5
+        role: plc
+        namespace: ns-plc5
+        tap: tap-plc5
+      - name: PLC6
+        role: plc
+        namespace: ns-plc6
+        tap: tap-plc6
+      - name: PLC7
+        role: plc
+        namespace: ns-plc7
+        tap: tap-plc7
+      - name: PLC8
+        role: plc
+        namespace: ns-plc8
+        tap: tap-plc8
+      - name: scada
+        role: scada
+        namespace: ns-scada
+        tap: tap-scada
+
+  # Point-to-point links between routers. Each requires two ends, a subnet and one interface
+  # entry per end.
+  backbone_links:
+    # Unique link ID. Use a simple name that remains unique after punctuation becomes
+    # underscores.
+    - name: r0-r_scada
+      # Descriptive value point_to_point. The backbone generator always creates a
+      # point-to-point device pair.
+      type: point_to_point
+      # Exactly two distinct names from nodes.routers, in link-end order.
+      endpoints: [r0, r_scada]
+      # Positive ns-3 rate. Examples of supported bit-rate units are bps, kbps, Mbps and Gbps.
+      # 100Mbps is 100 million bits per second.
+      data_rate: 100Mbps
+      # Nonnegative integer or decimal immediately followed by ns, us, ms or s (for example 0ms
+      # or 0.5ms). Generated times have nanosecond precision.
+      delay: 2ms
+      # Maximum transmission unit in bytes. The ns-3 device attribute is a 16-bit unsigned
+      # integer (0–65535). Use a working IPv4 MTU such as the baseline's 1500.
+      mtu: 1500
+      # IPv4 address/prefix in CIDR notation. Choose a distinct subnet with usable addresses
+      # for both interfaces.
+      subnet: 10.0.255.0/24
+      # Mapping of both router IDs to the interfaces on this link.
+      interfaces:
+        # Key must match one of this link's endpoints.
+        r0:
+          # Descriptive interface name. The generator assigns the ns-3 device by its router ID.
+          ifname: r0-eth-scada
+          # Unique IPv4 host/prefix inside the link subnet. Use the same prefix length as
+          # subnet.
+          ip: 10.0.255.1/24
+        r_scada:
+          ifname: r_scada-uplink
+          ip: 10.0.255.2/24
+
+    - name: r0-r1
+      type: point_to_point
+      endpoints: [r0, r1]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.1.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth1
+          ip: 10.0.1.1/24
+        r1:
+          ifname: r1-uplink
+          ip: 10.0.1.2/24
+
+    - name: r0-r2
+      type: point_to_point
+      endpoints: [r0, r2]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.2.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth2
+          ip: 10.0.2.1/24
+        r2:
+          ifname: r2-uplink
+          ip: 10.0.2.2/24
+
+    - name: r0-r3
+      type: point_to_point
+      endpoints: [r0, r3]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.3.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth3
+          ip: 10.0.3.1/24
+        r3:
+          ifname: r3-uplink
+          ip: 10.0.3.2/24
+
+    - name: r0-r4
+      type: point_to_point
+      endpoints: [r0, r4]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.4.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth4
+          ip: 10.0.4.1/24
+        r4:
+          ifname: r4-uplink
+          ip: 10.0.4.2/24
+
+    - name: r0-r5
+      type: point_to_point
+      endpoints: [r0, r5]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.5.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth5
+          ip: 10.0.5.1/24
+        r5:
+          ifname: r5-uplink
+          ip: 10.0.5.2/24
+
+    - name: r0-r6
+      type: point_to_point
+      endpoints: [r0, r6]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.6.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth6
+          ip: 10.0.6.1/24
+        r6:
+          ifname: r6-uplink
+          ip: 10.0.6.2/24
+
+    - name: r0-r7
+      type: point_to_point
+      endpoints: [r0, r7]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.7.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth7
+          ip: 10.0.7.1/24
+        r7:
+          ifname: r7-uplink
+          ip: 10.0.7.2/24
+
+    - name: r0-r8
+      type: point_to_point
+      endpoints: [r0, r8]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.8.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth8
+          ip: 10.0.8.1/24
+        r8:
+          ifname: r8-uplink
+          ip: 10.0.8.2/24
+
+  # One bridged CSMA LAN per station in C-Town.
+  lans:
+    # Unique LAN ID used in generated device names and capture filenames.
+    - name: scada_lan
+      # Descriptive value csma. This section generates CSMA devices and a bridge switch.
+      type: csma
+      # Exactly one declared router, one declared switch and at least one declared endpoint.
+      members: [r_scada, s_scada, scada]
+      # Positive ns-3 rate. Same units as backbone_links[].data_rate.
+      data_rate: 100Mbps
+      # Nonnegative duration with ns, us, ms or s suffix. The example uses microseconds.
+      delay: 100us
+      # Device MTU in bytes (16-bit unsigned). Keep compatible with the host-side network.
+      # C-Town uses 1500.
+      mtu: 1500
+      # Distinct IPv4 CIDR subnet. Allow one host address for the router and one per endpoint.
+      subnet: 192.168.255.0/24
+      # Map the router and each endpoint to an interface. The bridge switch forwards frames
+      # without its own IP here.
+      interfaces:
+        # A router or endpoint ID listed in this LAN's members.
+        r_scada:
+          # Descriptive interface name. The namespace generator creates its own Linux veth
+          # names.
+          ifname: r_scada-lan0
+          # Distinct IPv4 host/prefix within this LAN. The endpoint uses this address inside
+          # its namespace.
+          ip: 192.168.255.254/24
+        scada:
+          ifname: scada-eth0
+          ip: 192.168.255.1/24
+          # Endpoint default gateway, as a plain IPv4 address without /prefix. Use this LAN
+          # router's interface address.
+          gateway: 192.168.255.254
+
+    - name: plc1_lan
+      type: csma
+      members: [r1, s1, PLC1]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.1.0/24
+      interfaces:
+        r1:
+          ifname: r1-lan0
+          ip: 192.168.1.254/24
+        PLC1:
+          ifname: PLC1-eth0
+          ip: 192.168.1.1/24
+          gateway: 192.168.1.254
+
+    - name: plc2_lan
+      type: csma
+      members: [r2, s2, PLC2]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.2.0/24
+      interfaces:
+        r2:
+          ifname: r2-lan0
+          ip: 192.168.2.254/24
+        PLC2:
+          ifname: PLC2-eth0
+          ip: 192.168.2.1/24
+          gateway: 192.168.2.254
+
+    - name: plc3_lan
+      type: csma
+      members: [r3, s3, PLC3]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.3.0/24
+      interfaces:
+        r3:
+          ifname: r3-lan0
+          ip: 192.168.3.254/24
+        PLC3:
+          ifname: PLC3-eth0
+          ip: 192.168.3.1/24
+          gateway: 192.168.3.254
+
+    - name: plc4_lan
+      type: csma
+      members: [r4, s4, PLC4]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.4.0/24
+      interfaces:
+        r4:
+          ifname: r4-lan0
+          ip: 192.168.4.254/24
+        PLC4:
+          ifname: PLC4-eth0
+          ip: 192.168.4.1/24
+          gateway: 192.168.4.254
+
+    - name: plc5_lan
+      type: csma
+      members: [r5, s5, PLC5]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.5.0/24
+      interfaces:
+        r5:
+          ifname: r5-lan0
+          ip: 192.168.5.254/24
+        PLC5:
+          ifname: PLC5-eth0
+          ip: 192.168.5.1/24
+          gateway: 192.168.5.254
+
+    - name: plc6_lan
+      type: csma
+      members: [r6, s6, PLC6]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.6.0/24
+      interfaces:
+        r6:
+          ifname: r6-lan0
+          ip: 192.168.6.254/24
+        PLC6:
+          ifname: PLC6-eth0
+          ip: 192.168.6.1/24
+          gateway: 192.168.6.254
+
+    - name: plc7_lan
+      type: csma
+      members: [r7, s7, PLC7]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.7.0/24
+      interfaces:
+        r7:
+          ifname: r7-lan0
+          ip: 192.168.7.254/24
+        PLC7:
+          ifname: PLC7-eth0
+          ip: 192.168.7.1/24
+          gateway: 192.168.7.254
+
+    - name: plc8_lan
+      type: csma
+      members: [r8, s8, PLC8]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.8.0/24
+      interfaces:
+        r8:
+          ifname: r8-lan0
+          ip: 192.168.8.254/24
+        PLC8:
+          ifname: PLC8-eth0
+          ip: 192.168.8.1/24
+          gateway: 192.168.8.254
+
+  # Historical TAP inventory. The current generators read network.nodes.endpoints for the
+  # effective TAP name, namespace and optional tap_mode.
+  taps:
+    # Node name from nodes.endpoints.
+    - endpoint: scada
+      # Inventory string matching the endpoint's tap name.
+      tap_name: tap-scada
+      # Historical mode label. The use_local entries below belong to the inventory. Set the
+      # optional endpoint tap_mode to change generated mode.
+      mode: use_local
+      # Inventory string matching the endpoint's Linux namespace.
+      host_namespace: ns-scada
+
+    - endpoint: PLC1
+      tap_name: tap-plc1
+      mode: use_local
+      host_namespace: ns-plc1
+
+    - endpoint: PLC2
+      tap_name: tap-plc2
+      mode: use_local
+      host_namespace: ns-plc2
+
+    - endpoint: PLC3
+      tap_name: tap-plc3
+      mode: use_local
+      host_namespace: ns-plc3
+
+    - endpoint: PLC4
+      tap_name: tap-plc4
+      mode: use_local
+      host_namespace: ns-plc4
+
+    - endpoint: PLC5
+      tap_name: tap-plc5
+      mode: use_local
+      host_namespace: ns-plc5
+
+    - endpoint: PLC6
+      tap_name: tap-plc6
+      mode: use_local
+      host_namespace: ns-plc6
+
+    - endpoint: PLC7
+      tap_name: tap-plc7
+      mode: use_local
+      host_namespace: ns-plc7
+
+    - endpoint: PLC8
+      tap_name: tap-plc8
+      mode: use_local
+      host_namespace: ns-plc8
+
+  # Descriptive list of expected application flows. The PLC and SCADA processes establish the
+  # real connections.
+  applications:
+    # Free-text flow ID, distinct within this list.
+    - name: scada_to_plc1
+      # Declared source endpoint name.
+      src: scada
+      # Declared destination endpoint name.
+      dst: PLC1
+      # Transport protocol label. tcp describes this baseline's Modbus/TCP traffic.
+      protocol: tcp
+      # Destination port recorded in the inventory (1–65535 for a service). The baseline
+      # service uses 502. This inventory does not reconfigure listeners.
+      dst_port: 502
+
+    - name: scada_to_plc2
+      src: scada
+      dst: PLC2
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc3
+      src: scada
+      dst: PLC3
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc4
+      src: scada
+      dst: PLC4
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc5
+      src: scada
+      dst: PLC5
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc6
+      src: scada
+      dst: PLC6
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc7
+      src: scada
+      dst: PLC7
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc8
+      src: scada
+      dst: PLC8
+      protocol: tcp
+      dst_port: 502
+
+  # Optional descriptive inventory. An entry can label a link or path with a name, type and
+  # list of targets. The baseline uses an empty list here. The generators ignore the inventory.
+  attack_points: []

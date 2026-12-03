@@ -10,22 +10,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from src.core.config import load_yaml
-
-
-def _resolve_output_dir(config_path: Path, cfg: dict[str, Any]) -> Path:
-    raw = cfg.get("output_path")
-    if not isinstance(raw, str) or not raw.strip():
-        raise ValueError("config.yaml missing valid top-level output_path")
-    p = Path(raw).expanduser()
-    if p.is_absolute():
-        if p.exists():
-            return p.resolve()
-        local_output = (config_path.parent / "output").resolve()
-        if local_output.exists():
-            return local_output
-        return p.resolve()
-    return (config_path.parent / p).resolve()
+from src.core.config import load_yaml, resolve_output_dir
 
 
 def _safe_lower(name: str) -> str:
@@ -209,7 +194,7 @@ def generate_network_sh(cfg: dict[str, Any]) -> str:
 
 def generate(config_path: Path) -> Path:
     cfg = load_yaml(config_path)
-    output_dir = _resolve_output_dir(config_path, cfg)
+    output_dir = resolve_output_dir(config_path, cfg)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / "network.sh"
     path.write_text(generate_network_sh(cfg), encoding="utf-8")

@@ -114,23 +114,33 @@ def parse_st_file(st_path: Path) -> tuple[dict[str, MdVar], dict[str, CoilVar]]:
     return md_vars, coil_vars
 
 
-def _resolve_output_dir(config_path: Path, cfg: dict[str, Any]) -> Path:
+def resolve_config_path(config_path: Path, value: str) -> Path:
+    """Resolve paths relative to the YAML file, including through a config symlink."""
+    return (config_path.resolve().parent / Path(value).expanduser()).resolve()
+
+
+def resolve_inp_path(config_path: Path, value: str) -> Path:
+    path = resolve_config_path(config_path, value)
+    # Early C-Town configurations shipped the model alongside a machine-specific path.
+    if Path(value).expanduser().is_absolute() and not path.is_file():
+        sibling = config_path.resolve().parent / path.name
+        if sibling.is_file():
+            return sibling
+    return path
+
+
+def resolve_output_dir(config_path: Path, cfg: dict[str, Any]) -> Path:
     raw = cfg.get("output_path")
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("config.yaml missing valid top-level output_path")
-    p = Path(raw).expanduser()
-    if not p.is_absolute():
-        return (config_path.parent / p).resolve()
-
-    # The example config often contains the author's absolute path. Keep that
-    # path when it exists on the current machine, but make copied projects usable
-    # by falling back to examples/<case>/output beside the config file.
-    if p.exists():
-        return p.resolve()
-    local_output = (config_path.parent / "output").resolve()
+    p = resolve_config_path(config_path, raw)
+    if not Path(raw).expanduser().is_absolute() or p.exists():
+        return p
+    # Historical configs used absolute paths and a sibling output directory.
+    local_output = resolve_config_path(config_path, "output")
     if local_output.exists():
         return local_output
-    return p.resolve()
+    return p
 
 
 def _endpoint_table(cfg: dict[str, Any]) -> dict[str, dict[str, str]]:
@@ -217,7 +227,7 @@ def _hydraulic_timestep(cfg: dict[str, Any]) -> int:
 def load_runtime_config(config_path: Path | str) -> RuntimeConfig:
     config_path = Path(config_path).resolve()
     cfg = load_yaml(config_path)
-    output_dir = _resolve_output_dir(config_path, cfg)
+    output_dir = resolve_output_dir(config_path, cfg)
     st_dir = output_dir / "st"
     endpoint_info = _endpoint_table(cfg)
     endpoint_ips = _endpoint_ips(cfg)

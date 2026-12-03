@@ -23,7 +23,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from src.core.config import RuntimeConfig
+from src.core.config import RuntimeConfig, resolve_inp_path
 
 
 # EPANET Toolkit numeric constants.  They are stable across EPANET 2.0/2.2 and
@@ -116,20 +116,12 @@ class PhysicsEngine:
     def _resolve_inp_path(self) -> Path | None:
         inp_file = self.cfg.raw.get("inp_file")
         if not inp_file:
-            self.warning = "config.yaml has no inp_file; use mock physics"
+            self.warning = "config.yaml has no inp_file"
             return None
-        inp_path = Path(str(inp_file)).expanduser()
-        if inp_path.exists():
-            return inp_path.resolve()
-
-        candidates = [
-            (self.cfg.config_path.parent / str(inp_file)).resolve(),
-            (self.cfg.config_path.parent / inp_path.name).resolve(),
-        ]
-        for rel in candidates:
-            if rel.exists():
-                return rel
-        self.warning = f"inp_file not found: {inp_file}; use mock physics"
+        inp_path = resolve_inp_path(self.cfg.config_path, inp_file)
+        if inp_path.is_file():
+            return inp_path
+        self.warning = f"inp_file not found: {inp_path}"
         return None
 
     @staticmethod
@@ -265,8 +257,8 @@ class PhysicsEngine:
             except Exception as exc:
                 errors.append(f"{mod_name}: {exc}")
         raise RuntimeError(
-            "Cannot import DHALSIM-epynet. Install it in the active Python environment, e.g.\n"
-            "  python -m pip install -e /home/lzh/MASTER/CODE/DHALSIM-epynet\n"
+            "Cannot import DHALSIM-epynet. From the repository root, run:\n"
+            "  uv pip install --python .venv/bin/python -e ../DHALSIM-epynet\n"
             "Import errors: " + " | ".join(errors)
         )
 

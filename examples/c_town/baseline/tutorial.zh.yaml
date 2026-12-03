@@ -1,0 +1,915 @@
+# C-Town 配置教程 | 基线水力模型与 PLC
+# 在仓库根目录试运行一个控制周期。
+#   bash scripts/run_all.sh examples/c_town/baseline/tutorial.zh.yaml --iterations 2
+# 每个列表在首个具有相应字段的条目旁说明含义、单位和范围，后续同结构条目沿用。
+# 引用其他列表中的名称时，保留相同的大小写。
+
+# 外部依赖源码所在的父目录。
+# 以下五个路径均以本 YAML 所在目录为相对路径起点，程序也接受绝对路径。
+root_path: "../../../.."
+# 可读的 EPANET .inp 文件路径。
+# 下方的设备 ID 和单位须与该模型一致。
+inp_file: "../ctown_map.inp"
+# 此示例专用的可写目录。
+# 再次运行同一文件会替换其中的生成结果。
+# 需要保留两次结果时，可用 prepare_config 为新运行分配独立输出。
+output_path: "../../../output/tutorial-zh"
+# 已构建的 OpenPLC 源码目录，须包含 webserver/scripts/compile_program.sh。
+openplc_path: "../../../../OpenPLC_v3"
+# 已配置的 ns-3 源码目录，须包含可执行的 ns3 启动器。
+ns3_path: "../../../../ns-3-dev-git"
+# 正整数，项目未规定固定上限。
+# 采用 DHALSIM 初始化时，1 只生成初始化快照，2 执行一个控制周期，100 执行 99 个周期。
+iterations: 100
+# concise 显示英文进度，debug 显示详细日志。
+# 当前脚本也接受 info、warning、error，这三个值同样走详细输出流程。
+# 命令行 --log-level 优先。
+log_level: concise
+# 历史数值字段。
+# 当前水力运行程序不据此添加噪声，也未规定取值范围。
+# 基线记录值为 0.0。
+noise_scale: 0.0
+
+# 耦合仿真使用的 EPANET 求解器设置。
+physics:
+  # strip 从运行时模型移除 INP 的 [CONTROLS] 和 [RULES]，由 PLC 执行控制。
+  # keep 允许 INP 原有规则也参与运行。
+  inp_controls: strip
+  # next-run 先推进水力时钟再求解。
+  # run-next 先在当前时刻求解再推进时钟。
+  step_order: next-run
+  # EPANET 的 ENinitH 标志。
+  # 0 使用默认流量初始化策略且不保存求解器水力结果文件。
+  # 1 开启保存。
+  # 10 重新初始化流量。
+  # 11 同时重新初始化并保存。
+  # 项目 CSV 导出由另一流程负责。
+  init_flag: 0
+  # 可选布尔字段 also_set_setting 默认为 false。设为 true 时，开启或关闭命令对应的
+  # 1 或 0 同时写入管段的设定值和状态。
+
+# 仿真开始时的泵、阀状态。
+# 每个受控的 INP 管段 ID 在此列一次。
+actuators:
+# 使用 open（开启）或 closed（关闭）。
+# 这两种写法在 PLC 生成器和水力运行程序中的含义一致。
+- initial_state: closed
+  # 与 INP 中的管段 ID 大小写一致。
+  # C-Town 使用 PU1 至 PU11 和 V2 作为可控输出。
+  name: PU1
+- initial_state: open
+  name: PU2
+- initial_state: closed
+  name: PU3
+- initial_state: closed
+  name: PU4
+- initial_state: closed
+  name: PU5
+- initial_state: closed
+  name: PU6
+- initial_state: closed
+  name: PU7
+- initial_state: closed
+  name: PU8
+- initial_state: closed
+  name: PU9
+- initial_state: closed
+  name: PU10
+- initial_state: closed
+  name: PU11
+- initial_state: closed
+  name: V2
+
+# 控制器收到的首个有效快照中的水箱水位。
+# EPANET 的初始水位另取自 INP 文件的 [TANKS]。
+# 修改初始水位时需同步两处。
+initial_tank_values:
+  # 键为 INP 水箱 ID，值为相对箱底的水深，单位米，可写成数值或数值字符串。
+  # 行末区间取自本模型，含端点。
+  T1: '3'  # [0, 6.5] 米
+  T2: '.5'  # [0, 5.9] 米
+  T3: '3'  # [0, 6.75] 米
+  T4: '2.5'  # [0, 4.7] 米
+  T5: '1.0'  # [0, 4.5] 米
+  T6: '5.2'  # [0, 5.5] 米
+  T7: '2.5'  # [0, 5] 米
+
+# 控制器定义，本例有八台。
+# 每台 PLC 需有同名网络端点，每个传感器由一台 PLC 负责。
+# 仅监测的 PLC 可使用空的执行器列表和控制规则列表。
+plcs:
+# 唯一 PLC 标识。
+# 写作 PLC 加编号，与网络端点名称完全一致（本例为 PLC1 至 PLC8）。
+- name: PLC1
+  # 本 PLC 负责的测点列表。
+  # 管段 ID 后加 F 表示流量（升/秒），节点 ID 表示压力水头（米），水箱 ID 表示水深（米）。
+  sensors:
+  - PU1F
+  - J285
+  - J273
+  - PU2F
+  - J280
+  - J269
+  - PU3F
+  - J276
+  - J274
+  # 本 PLC 分配到的执行器 ID，来自 INP。
+  # 无输出的 PLC 写 []。
+  # 本模型中 PU3 和 PU9 是备用输出，没有自动控制规则。
+  actuators:
+  - PU1
+  - PU2
+  - PU3
+  # 按顺序排列的规则列表，也可写 []。
+  # 生成的 PLC 程序每次扫描依次判断规则，若多条同时命中同一执行器，最后一次赋值生效。
+  controls:
+  # 规则命中时写入的状态，建议写 open 或 closed。
+  # 生成器也分别接受 opened/true/on/1 与 close/false/off/0。
+  - action: open
+    # 须取自本 PLC 的 actuators 列表。
+    actuator: PU1
+    # 某台 PLC 的 sensors 列表中声明的测点标签。
+    # 跨 PLC 的测量由 SCADA 转发。
+    # 字段名拼写为 dependant。
+    dependant: T1
+    # below 表示严格小于，above 表示严格大于。
+    # 相等时该条规则不触发。
+    type: below
+    # 有限数值阈值，单位与测点相同。
+    # 以下水位规则可在对应水箱的模型区间内选择阈值。
+    # 开启与关闭使用不同阈值可以形成回差。
+    value: 4.0
+  - action: closed
+    actuator: PU1
+    dependant: T1
+    type: above
+    value: 6.3
+  - action: open
+    actuator: PU2
+    dependant: T1
+    type: below
+    value: 1.0
+  - action: closed
+    actuator: PU2
+    dependant: T1
+    type: above
+    value: 4.5
+- name: PLC2
+  sensors:
+  - T1
+  actuators: []
+  controls: []
+- name: PLC3
+  sensors:
+  - T2
+  - T3
+  - PU4F
+  - J299
+  - J292
+  - PU5F
+  - J300
+  - J256
+  - V2F
+  - J14
+  - J422
+  actuators:
+  - PU4
+  - PU5
+  - V2
+  controls:
+  - action: open
+    actuator: V2
+    dependant: T2
+    type: below
+    value: 0.5
+  - action: closed
+    actuator: V2
+    dependant: T2
+    type: above
+    value: 5.5
+  - action: open
+    actuator: PU4
+    dependant: T3
+    type: below
+    value: 3.0
+  - action: closed
+    actuator: PU4
+    dependant: T3
+    type: above
+    value: 5.3
+  - action: open
+    actuator: PU5
+    dependant: T3
+    type: below
+    value: 1.0
+  - action: closed
+    actuator: PU5
+    dependant: T3
+    type: above
+    value: 3.5
+- name: PLC4
+  sensors:
+  - T6
+  - PU8F
+  - J301
+  - J304
+  - PU9F
+  - J302
+  - J306
+  - PU10F
+  - J307
+  - J317
+  - PU11F
+  - J309
+  - J323
+  actuators:
+  - PU8
+  - PU9
+  - PU10
+  - PU11
+  controls:
+  - action: open
+    actuator: PU8
+    dependant: T5
+    type: below
+    value: 1.5
+  - action: closed
+    actuator: PU8
+    dependant: T5
+    type: above
+    value: 4.0
+  - action: open
+    actuator: PU10
+    dependant: T7
+    type: below
+    value: 1.5
+  - action: closed
+    actuator: PU10
+    dependant: T7
+    type: above
+    value: 4.8
+  - action: open
+    actuator: PU11
+    dependant: T7
+    type: below
+    value: 0.5
+  - action: closed
+    actuator: PU11
+    dependant: T7
+    type: above
+    value: 3.0
+- name: PLC5
+  sensors:
+  - PU6F
+  - J289
+  - J415
+  - PU7F
+  - J290
+  - J291
+  actuators:
+  - PU6
+  - PU7
+  controls:
+  - action: open
+    actuator: PU6
+    dependant: T4
+    type: below
+    value: 2.0
+  - action: closed
+    actuator: PU6
+    dependant: T4
+    type: above
+    value: 3.5
+  - action: open
+    actuator: PU7
+    dependant: T4
+    type: below
+    value: 3.0
+  - action: closed
+    actuator: PU7
+    dependant: T4
+    type: above
+    value: 4.5
+- name: PLC6
+  sensors:
+  - T5
+  - V45F
+  - J253
+  - J130
+  - V47F
+  - J129
+  - J169
+  actuators: []
+  controls: []
+- name: PLC7
+  sensors:
+  - T4
+  - v1F
+  - J35
+  - J88
+  actuators: []
+  controls: []
+- name: PLC8
+  sensors:
+  - T7
+  actuators: []
+  controls: []
+
+# 监控站说明。
+# 实际网络端点在 network.nodes.endpoints 下声明。
+scada:
+  # 监控站名称，本例为 scada。
+  # 运行时命名空间取自 role 为 scada 的网络端点。
+  name: scada
+
+# 历史时间戳，格式为 YYYY-MM-DD HH:MM:SS[.小数秒]。
+# 水力仿真时钟独立从零开始。
+start_time: 2026-03-11 23:42:14.847182
+
+# EPANET 时间参数列表。
+# 各参数采用两个元素的列表，保留相应的参数标记。
+time:
+# [EN_DURATION, 秒数]。
+# 用非负整数记录名义时长。
+# 对于正整数迭代数，求解器按（配置的 iterations + 2）× hydraulic_timestep 设置计算时长。
+# 需要延长计算时域时，请在本文件中修改 iterations。
+- duration:
+  - EN_DURATION
+  - 86400
+# [EN_HYDSTEP, 秒数]。
+# 名义水力步长为正整数秒。
+# EPANET 遇到水力事件时可缩短实际步长。
+- hydraulic_timestep:
+  - EN_HYDSTEP
+  - 300
+
+# 拓扑说明标签，C-Town 使用 complex。
+# 生成器按下方 network 中的节点和链路构建拓扑。
+network_topology_type: complex
+
+# ns-3 设备，以及将其与仿真控制器相连的 Linux 接口。
+network:
+  # 后端标签。
+  # 此运行脚本调用 ns-3，修改该标签不切换后端。
+  backend: ns3
+  # 拓扑名称，用于记录，可使用自定义文本。
+  topology_name: star_topo
+  # 实时 TAP 通信使用 realtime。
+  # 生成器仅在值恰为 realtime 时启用 ns-3 实时调度，其他值沿用 ns-3 默认调度。
+  scheduler: realtime
+  # global 生成 ns-3 的 IPv4 路由表。
+  # 其他值跳过该步骤。
+  # 本例各子网间通信使用 global。
+  routing: global
+  # YAML 布尔值 true 或 false。
+  # true 开启仿真链路抓包。
+  # 启动器在 ns3_path 目录运行 ns-3。
+  pcap: true
+  # 记录用布尔值 true 或 false。
+  # 当前生成器未实现此字段对应的 ASCII 跟踪输出。
+  ascii_trace: false
+
+  # 声明后文引用的所有节点。
+  # 三个列表中的名称须互不重复，将标点替换成下划线生成 C++ 标识符后也应保持唯一。
+  nodes:
+    # 安装 ns-3 IPv4 路由协议栈的节点列表。
+    routers:
+      # 骨干链路和局域网重复引用的唯一节点 ID。
+      # 可使用简短的英文字母、数字和下划线。
+      - name: r0
+        # 角色标签，中心路由器用 core_router，分支路由器用 edge_router。
+        # 生成设备时按所属列表识别类别。
+        role: core_router
+      - name: r_scada
+        role: edge_router
+      - name: r1
+        role: edge_router
+      - name: r2
+        role: edge_router
+      - name: r3
+        role: edge_router
+      - name: r4
+        role: edge_router
+      - name: r5
+        role: edge_router
+      - name: r6
+        role: edge_router
+      - name: r7
+        role: edge_router
+      - name: r8
+        role: edge_router
+
+    # 桥接交换机节点列表。
+    # 每个仿真局域网引用一台交换机。
+    switches:
+      # 局域网 members 中引用的唯一节点 ID。
+      - name: s_scada
+        # 角色标签，C-Town 使用 bridge_switch。
+        role: bridge_switch
+      - name: s1
+        role: bridge_switch
+      - name: s2
+        role: bridge_switch
+      - name: s3
+        role: bridge_switch
+      - name: s4
+        role: bridge_switch
+      - name: s5
+        role: bridge_switch
+      - name: s6
+        role: bridge_switch
+      - name: s7
+        role: bridge_switch
+      - name: s8
+        role: bridge_switch
+
+    # 每个 Linux 端点一条记录，列出各台 PLC 和一台 SCADA 站。
+    endpoints:
+      # 端点唯一 ID。
+      # PLC 端点与 plcs[].name 完全一致。
+      # br- 加小写 ID 生成的 Linux 网桥名限 15 字节。
+      - name: PLC1
+        # 控制器使用 plc，监控站使用 scada。
+        # 运行程序按这两个小写值识别角色。
+        role: plc
+        # 此端点独占的 Linux 网络命名空间。
+        # 使用不含空格的简单名称，如 ns-plc1。
+        namespace: ns-plc1
+        # Linux TAP 设备唯一名称，最长 15 字节。
+        # 端点可选字段 tap_mode 接受 use_bridge（默认）或 use_local。
+        # 基线网桥使用默认值。
+        tap: tap-plc1
+      - name: PLC2
+        role: plc
+        namespace: ns-plc2
+        tap: tap-plc2
+      - name: PLC3
+        role: plc
+        namespace: ns-plc3
+        tap: tap-plc3
+      - name: PLC4
+        role: plc
+        namespace: ns-plc4
+        tap: tap-plc4
+      - name: PLC5
+        role: plc
+        namespace: ns-plc5
+        tap: tap-plc5
+      - name: PLC6
+        role: plc
+        namespace: ns-plc6
+        tap: tap-plc6
+      - name: PLC7
+        role: plc
+        namespace: ns-plc7
+        tap: tap-plc7
+      - name: PLC8
+        role: plc
+        namespace: ns-plc8
+        tap: tap-plc8
+      - name: scada
+        role: scada
+        namespace: ns-scada
+        tap: tap-scada
+
+  # 路由器之间的点对点链路。
+  # 每条链路需指定两个端点、一个子网，以及每端的接口记录。
+  backbone_links:
+    # 唯一链路 ID。
+    # 使用简单名称，标点转换为下划线后仍应保持唯一。
+    - name: r0-r_scada
+      # 点对点类型标签 point_to_point。
+      # 骨干链路生成器固定创建一对点对点设备。
+      type: point_to_point
+      # 恰好两个不同的 nodes.routers 名称，按链路两端排列。
+      endpoints: [r0, r_scada]
+      # 正的 ns-3 数据率。
+      # 常用比特率单位为 bps、kbps、Mbps、Gbps。
+      # 100Mbps 表示每秒一亿比特。
+      data_rate: 100Mbps
+      # 非负整数或小数后紧跟 ns、us、ms 或 s，例如 0ms 或 0.5ms。
+      # 生成时间精确到纳秒。
+      delay: 2ms
+      # 最大传输单元，单位字节。
+      # ns-3 设备属性为 16 位无符号整数（0 至 65535）。
+      # 实际使用适合 IPv4 的 MTU，如基线的 1500。
+      mtu: 1500
+      # IPv4 CIDR 网段，格式为地址/前缀长度。
+      # 选择独立网段，须能为两端分配可用地址。
+      subnet: 10.0.255.0/24
+      # 以两端路由器的 ID 为键，分别填写它们在本链路上的接口。
+      interfaces:
+        # 此处的键须为本链路 endpoints 中的一个名称。
+        r0:
+          # 记录用接口名。
+          # 生成器按路由器 ID 绑定实际 ns-3 设备。
+          ifname: r0-eth-scada
+          # 该链路子网中的唯一 IPv4 主机地址/前缀长度，前缀长度与 subnet 一致。
+          ip: 10.0.255.1/24
+        r_scada:
+          ifname: r_scada-uplink
+          ip: 10.0.255.2/24
+
+    - name: r0-r1
+      type: point_to_point
+      endpoints: [r0, r1]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.1.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth1
+          ip: 10.0.1.1/24
+        r1:
+          ifname: r1-uplink
+          ip: 10.0.1.2/24
+
+    - name: r0-r2
+      type: point_to_point
+      endpoints: [r0, r2]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.2.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth2
+          ip: 10.0.2.1/24
+        r2:
+          ifname: r2-uplink
+          ip: 10.0.2.2/24
+
+    - name: r0-r3
+      type: point_to_point
+      endpoints: [r0, r3]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.3.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth3
+          ip: 10.0.3.1/24
+        r3:
+          ifname: r3-uplink
+          ip: 10.0.3.2/24
+
+    - name: r0-r4
+      type: point_to_point
+      endpoints: [r0, r4]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.4.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth4
+          ip: 10.0.4.1/24
+        r4:
+          ifname: r4-uplink
+          ip: 10.0.4.2/24
+
+    - name: r0-r5
+      type: point_to_point
+      endpoints: [r0, r5]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.5.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth5
+          ip: 10.0.5.1/24
+        r5:
+          ifname: r5-uplink
+          ip: 10.0.5.2/24
+
+    - name: r0-r6
+      type: point_to_point
+      endpoints: [r0, r6]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.6.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth6
+          ip: 10.0.6.1/24
+        r6:
+          ifname: r6-uplink
+          ip: 10.0.6.2/24
+
+    - name: r0-r7
+      type: point_to_point
+      endpoints: [r0, r7]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.7.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth7
+          ip: 10.0.7.1/24
+        r7:
+          ifname: r7-uplink
+          ip: 10.0.7.2/24
+
+    - name: r0-r8
+      type: point_to_point
+      endpoints: [r0, r8]
+      data_rate: 100Mbps
+      delay: 2ms
+      mtu: 1500
+      subnet: 10.0.8.0/24
+      interfaces:
+        r0:
+          ifname: r0-eth8
+          ip: 10.0.8.1/24
+        r8:
+          ifname: r8-uplink
+          ip: 10.0.8.2/24
+
+  # C-Town 的每个站点各有一个桥接的 CSMA 局域网。
+  lans:
+    # 唯一 LAN 标识，用于生成设备标识和抓包文件名。
+    - name: scada_lan
+      # 类型标签 csma。
+      # 此段生成 CSMA 设备和桥接交换机。
+      type: csma
+      # 恰好一台已声明的路由器、一台已声明的交换机，以及至少一个已声明的端点。
+      members: [r_scada, s_scada, scada]
+      # 正的 ns-3 数据率。
+      # 单位与 backbone_links[].data_rate 相同。
+      data_rate: 100Mbps
+      # 非负时延，后缀为 ns、us、ms 或 s。
+      # 本例使用微秒。
+      delay: 100us
+      # 设备 MTU，单位字节，为 16 位无符号整数。
+      # 需与主机侧网络兼容。
+      # C-Town 使用 1500。
+      mtu: 1500
+      # 独立的 IPv4 CIDR 网段。
+      # 为路由器和每个端点各预留一个主机地址。
+      subnet: 192.168.255.0/24
+      # 以路由器和各端点名称为键配置接口。
+      # 此处的网桥仅转发帧，不分配 IP。
+      interfaces:
+        # 本 LAN 的 members 中列出的路由器或端点 ID。
+        r_scada:
+          # 记录用接口名。
+          # 命名空间生成器会为 Linux veth 设备生成名称。
+          ifname: r_scada-lan0
+          # 本 LAN 内唯一的 IPv4 主机地址/前缀长度。
+          # 端点在其命名空间内使用该地址。
+          ip: 192.168.255.254/24
+        scada:
+          ifname: scada-eth0
+          ip: 192.168.255.1/24
+          # 端点默认网关，为不带前缀的 IPv4 地址，填写本 LAN 中路由器接口的地址。
+          gateway: 192.168.255.254
+
+    - name: plc1_lan
+      type: csma
+      members: [r1, s1, PLC1]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.1.0/24
+      interfaces:
+        r1:
+          ifname: r1-lan0
+          ip: 192.168.1.254/24
+        PLC1:
+          ifname: PLC1-eth0
+          ip: 192.168.1.1/24
+          gateway: 192.168.1.254
+
+    - name: plc2_lan
+      type: csma
+      members: [r2, s2, PLC2]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.2.0/24
+      interfaces:
+        r2:
+          ifname: r2-lan0
+          ip: 192.168.2.254/24
+        PLC2:
+          ifname: PLC2-eth0
+          ip: 192.168.2.1/24
+          gateway: 192.168.2.254
+
+    - name: plc3_lan
+      type: csma
+      members: [r3, s3, PLC3]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.3.0/24
+      interfaces:
+        r3:
+          ifname: r3-lan0
+          ip: 192.168.3.254/24
+        PLC3:
+          ifname: PLC3-eth0
+          ip: 192.168.3.1/24
+          gateway: 192.168.3.254
+
+    - name: plc4_lan
+      type: csma
+      members: [r4, s4, PLC4]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.4.0/24
+      interfaces:
+        r4:
+          ifname: r4-lan0
+          ip: 192.168.4.254/24
+        PLC4:
+          ifname: PLC4-eth0
+          ip: 192.168.4.1/24
+          gateway: 192.168.4.254
+
+    - name: plc5_lan
+      type: csma
+      members: [r5, s5, PLC5]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.5.0/24
+      interfaces:
+        r5:
+          ifname: r5-lan0
+          ip: 192.168.5.254/24
+        PLC5:
+          ifname: PLC5-eth0
+          ip: 192.168.5.1/24
+          gateway: 192.168.5.254
+
+    - name: plc6_lan
+      type: csma
+      members: [r6, s6, PLC6]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.6.0/24
+      interfaces:
+        r6:
+          ifname: r6-lan0
+          ip: 192.168.6.254/24
+        PLC6:
+          ifname: PLC6-eth0
+          ip: 192.168.6.1/24
+          gateway: 192.168.6.254
+
+    - name: plc7_lan
+      type: csma
+      members: [r7, s7, PLC7]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.7.0/24
+      interfaces:
+        r7:
+          ifname: r7-lan0
+          ip: 192.168.7.254/24
+        PLC7:
+          ifname: PLC7-eth0
+          ip: 192.168.7.1/24
+          gateway: 192.168.7.254
+
+    - name: plc8_lan
+      type: csma
+      members: [r8, s8, PLC8]
+      data_rate: 100Mbps
+      delay: 100us
+      mtu: 1500
+      subnet: 192.168.8.0/24
+      interfaces:
+        r8:
+          ifname: r8-lan0
+          ip: 192.168.8.254/24
+        PLC8:
+          ifname: PLC8-eth0
+          ip: 192.168.8.1/24
+          gateway: 192.168.8.254
+
+  # 历史 TAP 台账。
+  # 当前生成器从 network.nodes.endpoints 读取实际使用的 TAP 名称、命名空间和可选 tap_mode。
+  taps:
+    # 取自 nodes.endpoints 的节点名称。
+    - endpoint: scada
+      # 台账中的设备名称，通常与对应端点的 tap 一致。
+      tap_name: tap-scada
+      # 历史模式标签。
+      # 此处 use_local 属于台账记录。
+      # 实际 TapBridge 模式由端点的可选 tap_mode 选择。
+      mode: use_local
+      # 台账中的主机命名空间名称，与对应端点的 namespace 一致。
+      host_namespace: ns-scada
+
+    - endpoint: PLC1
+      tap_name: tap-plc1
+      mode: use_local
+      host_namespace: ns-plc1
+
+    - endpoint: PLC2
+      tap_name: tap-plc2
+      mode: use_local
+      host_namespace: ns-plc2
+
+    - endpoint: PLC3
+      tap_name: tap-plc3
+      mode: use_local
+      host_namespace: ns-plc3
+
+    - endpoint: PLC4
+      tap_name: tap-plc4
+      mode: use_local
+      host_namespace: ns-plc4
+
+    - endpoint: PLC5
+      tap_name: tap-plc5
+      mode: use_local
+      host_namespace: ns-plc5
+
+    - endpoint: PLC6
+      tap_name: tap-plc6
+      mode: use_local
+      host_namespace: ns-plc6
+
+    - endpoint: PLC7
+      tap_name: tap-plc7
+      mode: use_local
+      host_namespace: ns-plc7
+
+    - endpoint: PLC8
+      tap_name: tap-plc8
+      mode: use_local
+      host_namespace: ns-plc8
+
+  # 应用通信关系说明列表。
+  # 实际连接由 PLC 和 SCADA 进程建立。
+  applications:
+    # 可自定义的流标识，同一列表内使用不同名称。
+    - name: scada_to_plc1
+      # 已声明的源端点名称。
+      src: scada
+      # 已声明的目的端点名称。
+      dst: PLC1
+      # 传输协议标签。
+      # 本基线的 Modbus/TCP 通信使用 tcp。
+      protocol: tcp
+      # 台账中记录的服务目的端口（1 至 65535）。
+      # 基线服务使用 502。
+      # 修改此处不会更改实际监听端口。
+      dst_port: 502
+
+    - name: scada_to_plc2
+      src: scada
+      dst: PLC2
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc3
+      src: scada
+      dst: PLC3
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc4
+      src: scada
+      dst: PLC4
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc5
+      src: scada
+      dst: PLC5
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc6
+      src: scada
+      dst: PLC6
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc7
+      src: scada
+      dst: PLC7
+      protocol: tcp
+      dst_port: 502
+
+    - name: scada_to_plc8
+      src: scada
+      dst: PLC8
+      protocol: tcp
+      dst_port: 502
+
+  # 可选的说明性台账，可用 name、type 和 targets 名称列表记录链路或路径。
+  # 本基线在此使用空列表。生成器不读取此台账。
+  attack_points: []

@@ -32,15 +32,16 @@ class ProgressDisplayTests(unittest.TestCase):
                 self.assertTrue(display.consume(f'[RUN-ALL] {stage}\n'))
                 self.assertEqual(display.initialized, index)
                 self.assertEqual(display.status, label)
+                self.assertTrue(label.isascii())
 
         display.consume('[RUN-ALL] Run closed loop\n')
         self.assertEqual(display.initialized, len(STAGES))
         self.assertEqual(display.phase, 'simulation')
-        self.assertEqual(display.status, '初始化水力状态与 PLC 数据')
+        self.assertEqual(display.status, 'Initializing hydraulic state and PLC data')
 
         display.consume('[RUN-ALL] Export results\n')
         self.assertEqual(display.phase, 'export')
-        self.assertEqual(display.status, '导出结果')
+        self.assertEqual(display.status, 'Exporting results')
 
     def test_cycle_completion_counts_dhalsim_cycles_exactly(self):
         stream = StringIO()
@@ -67,7 +68,7 @@ class ProgressDisplayTests(unittest.TestCase):
         self.assertIn('\x1b[2K', output)
         self.assertIn('\r', output)
         self.assertIn('\x1b[6A', output)
-        self.assertIn('配置: config.yaml', output)
+        self.assertIn('Config: config.yaml', output)
 
     def test_tty_zero_column_fallback_keeps_full_progress_and_status(self):
         stream = TTYStringIO()
@@ -79,14 +80,14 @@ class ProgressDisplayTests(unittest.TestCase):
             display.initialized = len(STAGES)
             display.completed = 2
             display.exported = 1
-            display.status = '运行仿真'
+            display.status = 'Running simulation'
             display.render(final=True)
 
         output = stream.getvalue()
-        self.assertIn('初始化 [========================] 100.0% 10/10', output)
-        self.assertIn('仿真   [========================] 100.0% 2/2', output)
-        self.assertIn('导出   [========================] 100.0% 1/1', output)
-        self.assertIn('状态: 运行仿真 | 已用时', output)
+        self.assertIn('Initialization [========================] 100.0% 10/10', output)
+        self.assertIn('Simulation     [========================] 100.0% 2/2', output)
+        self.assertIn('Export         [========================] 100.0% 1/1', output)
+        self.assertIn('Status: Running simulation | Elapsed', output)
 
     def test_non_tty_rendering_is_plain_text(self):
         stream = StringIO()
@@ -99,8 +100,9 @@ class ProgressDisplayTests(unittest.TestCase):
         self.assertNotIn('\x1b', output)
         self.assertNotIn('\r', output)
         self.assertGreaterEqual(output.count('\n'), 2)
-        self.assertIn('初始化 [', output)
-        self.assertIn('初始化水力状态与 PLC 数据', output)
+        self.assertTrue(output.isascii())
+        self.assertIn('Initialization [', output)
+        self.assertIn('Initializing hydraulic state and PLC data', output)
 
     def test_runner_command_runs_concisely_and_preserves_success_log(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,7 +130,8 @@ class ProgressDisplayTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, msg=result.stderr)
-            self.assertIn('已完成', result.stdout)
+            self.assertIn('Completed', result.stdout)
+            self.assertIn('Full log:', result.stdout)
             self.assertNotIn('\x1b', result.stdout)
             self.assertNotIn('\r', result.stdout)
             logs = list(log_dir.glob('run_all-*.log'))
@@ -165,8 +168,9 @@ class ProgressDisplayTests(unittest.TestCase):
             self.assertIn('child line 00', contents)
             self.assertIn('child line 34', contents)
             self.assertIn('[ERROR] simulated failure', contents)
+            self.assertIn('Last lines of the run log:', result.stderr)
             self.assertIn('child line 34', result.stderr)
-            self.assertIn('运行失败（退出码 7）', result.stdout)
+            self.assertIn('Failed (exit code 7)', result.stdout)
 
     def test_sigint_forwards_to_child_and_waits_for_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -227,7 +231,7 @@ class ProgressDisplayTests(unittest.TestCase):
             self.assertEqual(process.returncode, 130, msg=stderr)
             self.assertTrue(cleaned.exists(), 'SIGINT was not forwarded to the child')
             self.assertTrue(descendant_cleaned.exists(), 'SIGINT was not forwarded to the child process group')
-            self.assertIn('已中止', stdout)
+            self.assertIn('Interrupted', stdout)
             logs = list(log_dir.glob('run_all-*.log'))
             self.assertEqual(len(logs), 1)
             contents = logs[0].read_text(encoding='utf-8')
@@ -252,7 +256,7 @@ class ProgressDisplayTests(unittest.TestCase):
         self.assertNotIn('[RUN-ALL] Authenticate sudo', bad_result.stdout)
 
     def test_config_info_exports_log_level_as_shell_safe_value(self):
-        source_config = ROOT / 'examples/c_town/config.yaml'
+        source_config = ROOT / 'examples/c_town/baseline/config.yaml'
         base_config = yaml.safe_load(source_config.read_text(encoding='utf-8'))
 
         for level in ('concise', '简洁'):

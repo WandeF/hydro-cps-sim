@@ -4,7 +4,7 @@
     独立的 PLC 可执行文件，供后续在不同命名空间中分别启动。
 
 主要功能：
-    1. 扫描 examples/c_town/output/st 目录下的所有 .st 文件；
+    1. 扫描配置中 output_path 下 st 目录的所有 .st 文件；
     2. 调用 OpenPLC 编译脚本逐个编译 ST 程序；
     3. 将生成的 openplc 二进制复制并重命名到 output/plcs 目录；
     4. 为导出的 PLC 可执行文件补充执行权限。
@@ -13,7 +13,7 @@
     --openplc-root   OpenPLC_v3 根目录。
 
 输出结果：
-    在 examples/c_town/output/plcs 下生成与 ST 文件同名的 PLC 可执行文件。
+    在 output_path 下的 plcs 目录生成与 ST 文件同名的 PLC 可执行文件。
 
 适用场景：
     用于多 PLC 场景下的离线预编译，避免每次启动时重复通过 WebServer 动态编译，
@@ -28,7 +28,6 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -59,11 +58,11 @@ def resolve_output_dir(config_path: Path, cfg: dict[str, Any]) -> Path:
 
 
 def resolve_openplc_root(config_path: Path, cfg: dict[str, Any], cli_value: str | None) -> Path:
-    raw = cli_value or cfg.get("openplc_path") or "../OpenPLC_v3"
-    p = Path(str(raw)).expanduser()
-    if p.is_absolute():
-        return p.resolve()
-    return (config_path.parent / p).resolve()
+    if cli_value:
+        return Path(cli_value).expanduser().resolve()
+    raw = cfg.get("openplc_path") or "../OpenPLC_v3"
+    return (config_path.resolve().parent / Path(raw).expanduser()).resolve()
+
 
 def run_cmd(cmd: list[str], cwd: Path) -> None:
     print(f"[RUN] cwd={cwd}")
@@ -110,24 +109,17 @@ def main() -> int:
     )
     parser.add_argument(
         "--config",
-        default="examples/c_town/config.yaml",
+        default=Path(__file__).resolve().parents[2] / "examples/c_town/baseline/config.yaml",
         help="Path to Hydro-CPS config.yaml; output_path/openplc_path are read from it.",
     )
     parser.add_argument(
         "--openplc-root",
         default=None,
-        help="Override OpenPLC_v3 root directory, e.g. /home/lzh/MASTER/CODE/OpenPLC_v3",
+        help="Override the OpenPLC_v3 root directory, e.g. ../OpenPLC_v3",
     )
     args = parser.parse_args()
 
-    script_path = Path(__file__).resolve()
-    project_root = script_path.parents[2]  # repository root
-
-    config_path = Path(args.config).expanduser()
-    if not config_path.is_absolute():
-        config_path = (project_root / config_path).resolve()
-    else:
-        config_path = config_path.resolve()
+    config_path = Path(args.config).expanduser().resolve()
     if not config_path.exists():
         print(f"[Error] Config file not found: {config_path}")
         return 1
